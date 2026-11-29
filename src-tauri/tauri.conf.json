@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Gambit Isles",
+  "version": "../package.json",
+  "identifier": "com.gambitisles.app",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Gambit Isles",
+        "width": 720,
+        "height": 960,
+        "minWidth": 380,
+        "minHeight": 620,
+        "center": true,
+        "backgroundColor": "#0e1c29"
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "appimage", "deb"],
+    "category": "StrategyGame",
+    "shortDescription": "Chess pieces at war over islands.",
+    "longDescription": "A turn-based strategy game: chess pieces paint territory, take castles, build farms and sail between islands.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

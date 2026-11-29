@@ -1,0 +1,23 @@
+<!DOCTYPE html><html><body style="margin:0"><canvas id="c"></canvas>
+<script src="../src/art.js"></script>
+<script>
+// mode: icon (full square), fg (adaptive foreground, transparent), bg (adaptive background), splash
+function draw(mode, size) {
+  const c = document.getElementById('c'); c.width = c.height = size; const g = c.getContext('2d');
+  g.clearRect(0, 0, size, size);
+  if (mode !== 'fg') {
+    const n = mode === 'splash' ? 16 : 4, t = size / n;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const col = mode === 'splash' ? (y < n / 2 ? Art.PAL.green : Art.PAL.purple) : [Art.PAL.green, Art.PAL.red, Art.PAL.purple, Art.PAL.yellow][(x < n / 2 ? 0 : 1) + (y < n / 2 ? 0 : 2)];
+      g.fillStyle = (x + y) % 2 ? col.light : col.dark; g.fillRect(x * t, y * t, t + 1, t + 1);
+    }
+    if (mode === 'splash') { g.fillStyle = '#0e1c29'; g.fillRect(0, 0, size, size); }
+  }
+  if (mode === 'bg') return c.toDataURL();
+  const s = mode === 'splash' ? size * 0.3 : mode === 'fg' ? size * 0.5 : size * 0.72;
+  const k = Art.sprite(Art.PIECES.knight, Art.PAL.green, s * 2);
+  g.fillStyle = 'rgba(0,0,0,.3)'; g.beginPath(); g.ellipse(size / 2, size / 2 + s * 0.4, s * 0.32, s * 0.07, 0, 0, 7); g.fill();
+  g.drawImage(k, (size - s) / 2, (size - s) / 2 - s * 0.03, s, s);
+  return c.toDataURL();
+}
+</script></body></html>

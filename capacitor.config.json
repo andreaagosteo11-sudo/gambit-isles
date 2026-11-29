@@ -1,0 +1,7 @@
+{
+  "appId": "com.gambitisles.app",
+  "appName": "Gambit Isles",
+  "webDir": "dist",
+  "backgroundColor": "#0e1c29",
+  "android": { "backgroundColor": "#0e1c29" }
+}
