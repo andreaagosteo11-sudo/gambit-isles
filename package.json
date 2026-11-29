@@ -1,6 +1,6 @@
 {
   "name": "gambit-isles",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Chess pieces at war over islands. Every square you cross becomes yours.",
   "private": true,
   "type": "module",

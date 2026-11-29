@@ -24,7 +24,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 .chip{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;height:44px;padding:0 4px;line-height:1.05;background:var(--navy2);border:2.5px solid var(--c);border-radius:12px;font:800 14px var(--fb);transition:transform .25s,box-shadow .25s,opacity .3s;white-space:nowrap;overflow:hidden}
 .chip .sw{display:none}
 .chip img{width:17px;height:17px;margin-right:1px}
-.chip .cc{font:400 17px var(--fd)}.chip .gg{font:800 12px var(--fb);color:#d5e0ea}.chip .gg .coin{width:10px;height:10px;border-width:1.5px;margin-right:2px}
+.chip .cc{font:400 16px var(--fd)}.chip .gg{font:900 12px var(--fb);color:#c8f27a}.chip .gg .coin{width:10px;height:10px;border-width:1.5px;margin-right:2px}
 .chip .cc,.chip .gg{display:flex;align-items:center;gap:2px}
 .chip.cur{background:color-mix(in srgb,var(--c) 30%,var(--navy2));box-shadow:0 3px 0 var(--ink);transform:translateY(-2px)}
 .chip.dead{opacity:.3;filter:grayscale(1)}
@@ -46,11 +46,26 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #msg{min-height:40px;display:flex;flex-direction:column;justify-content:center;padding:0 2px}
 #msgTitle{font:400 18px var(--fd);letter-spacing:.2px}
 #msgText{font:700 13.5px/1.3 var(--fb);color:#c9d6e2}
-#bar{display:flex;gap:7px;align-items:center}
-#purse{display:flex;align-items:center;gap:6px;height:46px;padding:0 11px;border-radius:13px;background:var(--navy2);border:2px solid #08121b;flex:none}
-#purse .coin{width:20px;height:20px}
-#purse b{font:400 22px var(--fd)}
-#purse small{font:800 12px var(--fb);color:var(--muted)}
+/* shop band, styled after the reference's cream card strip */
+#shopband{display:flex;gap:8px;align-items:stretch;background:#f3e8d1;border:3px solid var(--ink);border-radius:16px;padding:6px;box-shadow:0 3px 0 var(--ink)}
+#purse{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;flex:none;width:74px;color:var(--ink)}
+#purse b{font:400 22px/1 var(--fd)}
+#purse small{font:900 12px var(--fb);color:#5d6a3a}
+#purse .btn{height:30px;padding:0 10px;font-size:14px;margin-top:3px;border-width:2.5px;box-shadow:0 2px 0 var(--ink)}
+.shop{display:flex;gap:6px;overflow-x:auto;scroll-snap-type:x proximity;flex:1;padding-bottom:2px;scrollbar-width:none}
+.shop::-webkit-scrollbar{display:none}
+.card-item{flex:none;scroll-snap-align:start;width:66px;display:flex;flex-direction:column;align-items:center;gap:1px;padding:3px 2px 4px;background:#7d7a73;border:2.5px solid var(--ink);border-radius:11px;color:#fff;box-shadow:0 2px 0 var(--ink)}
+.card-item b{font:400 12px/1.1 var(--fd);letter-spacing:.3px;text-transform:uppercase}
+.card-item .ic{width:46px;height:40px;display:grid;place-items:center;background:#5f5c56;border:2px solid var(--ink);border-radius:8px}
+.card-item .ic img{width:36px;height:36px}
+.card-item .pr{display:flex;gap:3px;align-items:baseline;font:900 11.5px var(--fb)}
+.card-item .pr i{font-style:normal;color:#ffc2b8}
+.card-item .pr i.up{color:#c8f27a}
+.card-item.on{background:var(--sun);color:var(--ink);transform:translateY(-3px)}
+.card-item.on .pr i{color:#8a2a1d}.card-item.on .pr i.up{color:#3f6a10}
+.card-item:disabled{opacity:.45}
+#capBtn{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);height:52px;font-size:21px;padding:0 22px;animation:bob 1.2s ease-in-out infinite;z-index:2}
+@keyframes bob{50%{transform:translate(-50%,-4px)}}
 .btn{height:46px;padding:0 14px;border-radius:13px;background:var(--navy3);border:3px solid var(--ink);box-shadow:0 3px 0 var(--ink);font:400 17px var(--fd);letter-spacing:.3px;color:#fff;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;position:relative}
 .btn:active{transform:translateY(2px);box-shadow:0 1px 0 var(--ink)}
 .btn.primary{background:var(--lime);color:var(--ink)}
@@ -136,14 +151,13 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
     <canvas id="board" aria-label="Game board"></canvas>
     <div id="banner"></div>
     <div id="toast"></div>
+    <button id="capBtn" class="btn primary hidden">Capture province</button>
   </main>
   <footer id="panel">
     <div id="msg"><div class="mrow"><div id="msgTitle"></div><div id="round"></div></div><div id="msgText"></div></div>
-    <div id="bar">
-      <div id="purse" aria-label="Your gold"><i class="coin"></i><b id="gold">0</b><small id="inc"></small></div>
-      <button id="ctxBtn" class="btn primary grow hidden"></button>
-      <button id="techBtn" class="btn grow">Research</button>
-      <button id="skipBtn" class="btn">Skip</button>
+    <div id="shopband">
+      <div id="purse" aria-label="Your money"><b id="gold">$0</b><small id="inc"></small><button id="skipBtn" class="btn">Pass</button></div>
+      <div id="shop" class="shop" aria-label="Shop"></div>
     </div>
   </footer>
 </div>

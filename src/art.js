@@ -6,7 +6,8 @@ const PAL = {
   green:   { name: 'Green',  light: '#a6d936', dark: '#8fc32d', piece: '#c3ea6c', shade: '#79ad22', css: '#a6d936' },
   red:     { name: 'Red',    light: '#fc6a57', dark: '#e35b49', piece: '#ff8e7b', shade: '#c9473a', css: '#fc6a57' },
   purple:  { name: 'Purple', light: '#a730c7', dark: '#9223b0', piece: '#cd6ceb', shade: '#741a8f', css: '#c45ce3' },
-  yellow:  { name: 'Yellow', light: '#fcd24d', dark: '#eabc40', piece: '#ffe384', shade: '#d4a52c', css: '#fcd24d' },
+  yellow:  { name: 'Yellow', light: '#fcd24d', dark: '#f2b93b', piece: '#ffe14d', shade: '#d4a52c', css: '#fcd24d' },
+  blue:    { name: 'Blue',   light: '#2f6fe4', dark: '#245ccc', piece: '#3f86ff', shade: '#1b46a6', css: '#4f8bff' },
   neutral: { name: 'Neutral', light: '#9e9f99', dark: '#888c86', piece: '#ece8d3', shade: '#bdb9a5', css: '#9e9f99' },
 };
 const WATER = ['#3fadde', '#309fd6'];

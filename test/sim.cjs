@@ -1,7 +1,7 @@
-// AI-vs-AI simulations + rule checks for core.js
+// Rule checks + AI-vs-AI games for src/core.js
 const fs = require('fs'), path = require('path');
 const Core = new Function(fs.readFileSync(path.join(__dirname, '../src/core.js'), 'utf8') + '\nreturn Core;')();
-const { COLS, N, WATER, LAND, DOCK } = Core;
+const { COLS, N, WATER, LAND } = Core;
 let fail = 0;
 const assert = (c, msg) => { if (!c) { fail++; console.log('FAIL:', msg); } };
 
@@ -10,120 +10,104 @@ function invariants(st, tag) {
   for (const p of st.pieces) {
     const i = p.y * COLS + p.x;
     assert(!seen.has(i), `${tag}: two pieces on ${i}`); seen.add(i);
-    assert(Core.inb(p.x, p.y), `${tag}: piece off board`);
     assert(st.players[p.owner].alive, `${tag}: dead player's piece`);
   }
   for (const pl of st.players) assert(pl.gold >= 0, `${tag}: negative gold`);
-  for (const t of st.tiles) if (t.t !== LAND) assert(t.owner === -1 && !t.castle && !t.farm, `${tag}: water owned/built`);
+  for (const t of st.tiles) if (t.t !== LAND) assert(t.prov === -1 && !t.tower && !t.farm && !t.harbor, `${tag}: water with stuff`);
+  for (const pv of st.provs) assert(st.tiles[pv.tower].tower && st.tiles[pv.tower].prov === pv.id, `${tag}: tower mismatch`);
 }
 
-// ---- map generator: many seeds
-let castleCounts = {}, landCounts = [];
-for (let s = 1; s <= 300; s++) {
-  const tiles = Core.genMap(s);
-  const c = tiles.filter(t => t.castle).length; castleCounts[c] = (castleCounts[c] || 0) + 1;
-  landCounts.push(tiles.filter(t => t.t === LAND).length);
-  assert(tiles.filter(t => t.t === DOCK).length === 4, `seed ${s}: 4 docks`);
+// ---- maps
+const sizes = [], counts = {}; let maps = 0;
+for (let s = 1; s <= 200; s++) for (const n of [2, 3, 4]) {
+  const st = Core.newGame({ players: n, seed: s, aiAll: true }); maps++;
+  invariants(st, 'map ' + s);
+  counts[st.provs.length] = (counts[st.provs.length] || 0) + 1;
+  st.provs.forEach(p => sizes.push(p.size));
+  assert(st.provs.filter(p => p.owner >= 0).length === n, 'one home province each');
+  const land = st.tiles.filter(t => t.t === LAND).length;
+  assert(st.provs.reduce((a, p) => a + p.size, 0) === land, 'every land square is in a province');
 }
-console.log('castles per map:', castleCounts, 'land min/max', Math.min(...landCounts), Math.max(...landCounts));
+const a = Core.newGame({ players: 4, seed: 5, aiAll: true }), b = Core.newGame({ players: 4, seed: 6, aiAll: true });
+assert(JSON.stringify(a.tiles) !== JSON.stringify(b.tiles), 'different seeds give different maps');
+console.log('maps', maps, 'provinces per map', counts, 'province size', Math.min(...sizes), '-', Math.max(...sizes));
 
-// ---- rule spot checks on a hand-made board
-function blank() {
-  const st = Core.newGame({ players: 2, seed: 7, aiAll: true });
-  st.tiles.forEach(t => { t.t = LAND; t.owner = -1; t.castle = false; t.farm = false; });
-  st.pieces = []; st.nextId = 1; st.cur = 0;
-  return st;
-}
-const add = (st, type, owner, x, y) => { const p = { id: st.nextId++, type, owner, x, y, lastFrom: -1 }; st.pieces.push(p); return p; };
-const tos = mv => mv.map(m => m.to).sort((a, b) => a - b);
+// ---- rules
 {
-  const st = blank();
-  const pw = add(st, 'pawn', 0, 5, 6);
-  add(st, 'pawn', 1, 6, 5); add(st, 'pawn', 1, 5, 5);
-  const mv = Core.movesForPiece(st, pw);
-  assert(mv.some(m => m.to === 5 * COLS + 6 && m.cap), 'pawn captures diagonally');
-  assert(!mv.some(m => m.to === 5 * COLS + 5), 'pawn cannot capture straight');
-  assert(mv.filter(m => !m.cap).length === 3, 'pawn steps 3 free ways');
+  const st = Core.newGame({ players: 2, seed: 11, aiAll: true });
+  const me = st.players[0], pv = st.provs.find(p => p.owner < 0);
+  const p = st.pieces.find(q => q.owner === 0);
+  [p.x, p.y] = Core.XY(pv.tower);
+  const cap = Core.captureFor(st, p);
+  assert(cap && cap.prov === pv.id, 'piece on a free tower can capture');
+  const before = Core.stats(st, 0).land;
+  Core.applyAction(st, cap);
+  assert(pv.owner === 0 && Core.stats(st, 0).land === before + pv.size, 'capture takes the whole province');
+  Core.endTurn(st); Core.endTurn(st);
+  const inc = Core.incomeOf(st, 0);
+  assert(inc.total === inc.land - inc.upkeep, 'income = squares - upkeep');
 }
 {
-  const st = blank();
-  const r = add(st, 'rook', 0, 1, 1);
-  st.tiles[1 * COLS + 4].castle = true;
-  st.tiles[1 * COLS + 7].t = WATER;
-  const mv = Core.movesForPiece(st, r).filter(m => m.to < 2 * COLS);
-  assert(Math.max(...mv.map(m => m.to % COLS)) === 4, 'rook stops on castle');
-  const ev = Core.applyMove(st, mv.find(m => m.to === 1 * COLS + 4));
-  assert(ev.painted.length === 3 && ev.castle, 'rook paints path and takes castle');
+  const st = Core.newGame({ players: 2, seed: 12, aiAll: true });
+  const home = st.provs.find(p => p.owner === 0);
+  st.players[0].gold = 100;
+  const spot = Core.placeSpots(st, 0, 'farm')[0];
+  Core.applyAction(st, { kind: 'farm', at: spot });
+  assert(st.tiles[spot].farm && st.players[0].gold === 80, 'farm costs 20');
+  // red takes our only province: we are out, farm razed
+  st.cur = 1;
+  const rp = st.pieces.find(q => q.owner === 1); [rp.x, rp.y] = Core.XY(home.tower);
+  st.pieces = st.pieces.filter(q => !(q.owner === 0 && q.x === rp.x && q.y === rp.y));
+  const ev = Core.applyAction(st, Core.captureFor(st, rp));
+  assert(!st.tiles[spot].farm, 'captured province loses its farms');
+  assert(ev.eliminated.length === 1 && !st.players[0].alive && st.over && st.winner === 1, 'losing last province eliminates');
 }
 {
-  const st = blank();
-  for (let x = 0; x < COLS; x++) st.tiles[3 * COLS + x].t = WATER;
-  st.tiles[3 * COLS + 2].t = DOCK;
-  const k = add(st, 'knight', 0, 2, 3);
-  const mv = Core.movesForPiece(st, k);
-  const sails = mv.filter(m => m.kind === 'sail');
-  assert(sails.length > 0 && sails.every(m => st.tiles[m.to].t !== LAND || m.path.length > 1), 'dock lets a piece sail');
-  const out = sails.find(m => m.to === 3 * COLS + 6);
-  Core.applyMove(st, out);
-  const again = Core.movesForPiece(st, k);
-  assert(again.every(m => m.kind === 'sail'), 'boat only sails');
-  assert(again.some(m => st.tiles[m.to].t === LAND), 'boat can land');
+  const st = Core.newGame({ players: 2, seed: 13, aiAll: true });
+  st.players[0].gold = 0;
+  for (let k = 0; k < 6; k++) { const i = Core.placeSpots(st, 0, 'pawn'); }
+  const spots = st.provs.find(p => p.owner === 0).cells.filter(c => !st.pieces.some(q => q.y * COLS + q.x === c));
+  spots.slice(0, 5).forEach(c => st.pieces.push({ id: st.nextId++, type: 'rook', owner: 0, x: c % COLS, y: (c / COLS) | 0 }));
+  st.cur = 0; const r = Core.startTurn(st);
+  assert(r.deserted.length > 0 && st.players[0].gold >= 0, 'unpaid upkeep makes pieces desert');
 }
 {
-  const st = blank();
-  const c = add(st, 'catapult', 0, 5, 5);
-  const e = add(st, 'rook', 1, 5, 8); add(st, 'pawn', 1, 5, 6);
-  const mv = Core.movesForPiece(st, c);
-  assert(mv.some(m => m.kind === 'shoot' && m.cap === e.id), 'catapult fires over a piece at range 3');
-  assert(!mv.some(m => m.kind === 'shoot' && m.to === 6 * COLS + 5), 'catapult cannot fire at range 1');
-}
-{
-  const st = blank();
-  const w = add(st, 'wizard', 0, 5, 5);
-  st.tiles[4 * COLS + 7].castle = true;
-  const ev = Core.applyMove(st, Core.movesForPiece(st, w).find(m => m.to === 5 * COLS + 6));
-  assert(ev.aura.length === 7, 'wizard aura paints 8 neighbours minus castle (got ' + ev.aura.length + ')');
-}
-{
-  const st = blank();
-  st.tiles[2 * COLS + 2].castle = true; st.tiles[2 * COLS + 2].owner = 1; st.tiles[2 * COLS + 2].capital = 1;
-  st.tiles[2 * COLS + 9].castle = true; st.tiles[2 * COLS + 9].owner = 1;
-  st.tiles[8 * COLS + 8].castle = true; st.tiles[8 * COLS + 8].owner = 0;
-  add(st, 'pawn', 1, 9, 9);
-  const k = add(st, 'knight', 0, 3, 4);
-  const ev = Core.applyMove(st, Core.movesForPiece(st, k).find(m => m.to === 2 * COLS + 2));
-  assert(ev.eliminated.length === 1 && !st.players[1].alive, 'taking the capital eliminates even with castles left');
-  assert(st.tiles[2 * COLS + 9].owner === -1, 'fallen player castles go neutral');
-  assert(st.over && st.winner === 0, 'last player standing wins');
+  const st = Core.newGame({ players: 2, seed: 14, aiAll: true });
+  const pv = st.provs.find(p => p.owner === 0);
+  const shore = pv.cells.find(c => Core.nb4(c).some(j => st.tiles[j].t === WATER));
+  if (shore != null) {
+    st.players[0].gold = 50; st.pieces = st.pieces.filter(q => q.owner !== 0);
+    Core.applyAction(st, { kind: 'harbor', at: shore });
+    const k = { id: st.nextId++, type: 'knight', owner: 0, x: shore % COLS, y: (shore / COLS) | 0 }; st.pieces.push(k);
+    const sails = Core.movesForPiece(st, k).filter(m => m.kind === 'sail');
+    assert(sails.length > 0, 'harbour lets a piece sail');
+  }
 }
 
-// ---- full AI games
-const results = {}; let rounds = [], worst = 0, games = 0;
-const unitsBought = {};
-for (const players of [2, 3, 4]) for (const difficulty of ['easy', 'normal', 'hard']) for (let s = 0; s < 8; s++) {
+// ---- AI games
+const results = {}; let rounds = [], worst = 0, games = 0; const bought = {};
+for (const players of [2, 3, 4]) for (const difficulty of ['easy', 'normal', 'hard']) for (let s = 0; s < 6; s++) {
   const st = Core.newGame({ players, difficulty, seed: 1000 + s * 17 + players, aiAll: true });
   let guard = 0;
-  while (!st.over && guard++ < 2000) {
-    const pid = st.cur;
-    for (let k = 0; k < 8; k++) { const a = Core.aiEconomyAction(st, pid); if (!a) break; Core.applyEconomy(st, pid, a); if (a.kind === 'recruit') unitsBought[a.type] = (unitsBought[a.type] || 0) + 1; }
+  while (!st.over && guard++ < 3000) {
     const t0 = Date.now();
-    const mv = Core.aiChooseMove(st, pid);
+    const act = Core.aiChooseAction(st, st.cur);
     worst = Math.max(worst, Date.now() - t0);
-    if (mv) {
-      const legal = Core.legalMoves(st, pid).some(m => m.pid === mv.pid && m.to === mv.to && m.kind === mv.kind);
-      assert(legal, 'AI move is legal');
-      Core.applyMove(st, mv);
-    }
+    assert(Core.isLegal(st, act), `illegal AI action ${act.kind}`);
+    if (act.kind === 'buy') bought[act.unit] = (bought[act.unit] || 0) + 1;
+    if (act.kind === 'farm' || act.kind === 'harbor') bought[act.kind] = (bought[act.kind] || 0) + 1;
+    Core.applyAction(st, act);
     invariants(st, `p${players} ${difficulty} s${s} r${st.round}`);
     if (!st.over) Core.endTurn(st);
   }
   games++;
   const key = `${players}p ${difficulty}`;
-  results[key] = results[key] || { castles: 0, last: 0, time: 0, rounds: [] };
-  results[key][st.reason]++; results[key].rounds.push(st.round);
+  results[key] = results[key] || { rounds: [] };
+  results[key][st.reason] = (results[key][st.reason] || 0) + 1; results[key].rounds.push(st.round);
   rounds.push(st.round);
 }
-for (const [k, v] of Object.entries(results)) console.log(k.padEnd(12), 'castles', v.castles || 0, 'last', v.last || 0, 'time', v.time || 0, 'rounds', v.rounds.join(','));
-console.log('units bought', unitsBought);
-console.log('games', games, 'avg rounds', (rounds.reduce((a, b) => a + b, 0) / rounds.length).toFixed(1), 'slowest AI move ms', worst);
+for (const [k, v] of Object.entries(results)) console.log(k.padEnd(10), JSON.stringify(v));
+console.log('bought', JSON.stringify(bought));
+console.log('games', games, 'avg rounds', (rounds.reduce((a, b) => a + b, 0) / rounds.length).toFixed(1), 'slowest AI ms', worst);
 console.log(fail ? `${fail} FAILURES` : 'all checks passed');
+process.exit(fail ? 1 : 0);

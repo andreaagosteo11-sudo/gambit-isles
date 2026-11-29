@@ -27,12 +27,15 @@ const parts = {
   '/*APP*/': `Platform.ready().then(function () {\n${read('src/app.js')}\n});`,
   '/*FONTS*/': fontCss,
 };
+// no bundled fonts (e.g. a quick web build): load them from Google Fonts instead
+const webFonts = fontCss ? '' : '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">\n';
 let html = read('src/shell.html');
 for (const [tag, code] of Object.entries(parts)) {
   if (tag !== '/*FONTS*/' && /<\/script/i.test(code)) throw new Error(`${tag} contains </script`);
   if (!html.includes(tag)) throw new Error(`shell.html is missing ${tag}`);
   html = html.replace(tag, () => code);
 }
+html = html.replace('<style>', () => webFonts + '<style>');
 mkdirSync(join(root, 'dist'), { recursive: true });
 writeFileSync(join(root, 'dist/index.html'), html);
 console.log(`dist/index.html  ${(html.length / 1024).toFixed(0)} KB  v${pkg.version}`);

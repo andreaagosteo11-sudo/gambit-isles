@@ -1,7 +1,7 @@
 /* ===== Gambit Isles — renderer, input and screens ===== */
 {
 'use strict';
-const { COLS, ROWS, N, WATER, LAND, DOCK, UNIT, UNIT_ORDER, TECH, XY } = Core;
+const { COLS, ROWS, N, WATER, LAND, UNIT, UNIT_ORDER, BUILD, XY } = Core;
 const { PAL, INK } = Art;
 const $ = s => document.querySelector(s);
 const now = () => performance.now();
@@ -73,7 +73,7 @@ const Sfx = (() => {
 /* ---------- game controller state ---------- */
 const G = {
   state: null, mode: 'title', busy: true, sel: null, token: 0, humanResolve: null,
-  undo: [], threats: [], skipArm: 0,
+  undo: [], threats: [], skipArm: 0, place: null,
 };
 const A = { paint: {}, move: null, shot: null, ghosts: [], spawn: {}, pop: {}, shake: null, parts: [], texts: [], rings: [] };
 const speed = () => (prefs.fast ? 2.1 : 1) * (G.mode === 'title' ? 2.2 : 1);
@@ -98,8 +98,7 @@ const sprite = (key, make) => {
   return s;
 };
 const pieceSpr = (type, c) => sprite('p' + type + c, px => Art.sprite(Art.PIECES[type], PAL[c], px));
-const castleSpr = (c, capital) => sprite('c' + c + capital, px => Art.sprite(null, PAL[c], px,
-  { layers: [Art.CASTLE].concat(c !== 'neutral' ? [Art.FLAG] : [], capital ? [Art.CROWN] : []) }));
+const castleSpr = c => sprite('c' + c, px => Art.sprite(null, PAL[c], px, { layers: [Art.CASTLE].concat(c !== 'neutral' ? [Art.FLAG] : []) }));
 const houseSpr = c => sprite('h' + c, px => Art.sprite(Art.HOUSE, PAL[c], px));
 const dockSpr = d => sprite('d' + d, px => Art.sprite(Art.DOCK, PAL.neutral, px, { rot: [0, Math.PI / 2, Math.PI, -Math.PI / 2][d] }));
 const boatSpr = () => sprite('boat', px => Art.sprite(Art.BOAT, PAL.neutral, px));
@@ -115,14 +114,16 @@ function landCol(o, par) { const p = PAL[ck(o)]; return par ? p.light : p.dark; 
 function dispOwner(i, t) {
   const a = A.paint[i];
   if (a && t < a.t0 + a.dur * 0.45) return a.prev;
-  return G.state.tiles[i].owner;
+  return Core.ownerOf(G.state, i);
 }
-function dockDir(i) {
-  const [x, y] = XY(i), T = G.state.tiles;
-  if (x > 0 && T[i - 1].t === LAND) return 0;
-  if (y > 0 && T[i - COLS].t === LAND) return 1;
-  if (x < COLS - 1 && T[i + 1].t === LAND) return 2;
-  return 3;
+// a harbour on land square i: its pier sits on the neighbouring water square
+function pierOf(i) {
+  const T = G.state.tiles, [x, y] = XY(i);
+  if (x < COLS - 1 && T[i + 1].t === WATER) return [i + 1, 0];
+  if (y < ROWS - 1 && T[i + COLS].t === WATER) return [i + COLS, 1];
+  if (x > 0 && T[i - 1].t === WATER) return [i - 1, 2];
+  if (y > 0 && T[i - COLS].t === WATER) return [i - COLS, 3];
+  return null;
 }
 
 function drawBoard(t) {
@@ -137,10 +138,10 @@ function drawBoard(t) {
       g.fillStyle = landCol(a.prev, par); g.fillRect(px, py, T + 0.6, T + 0.6);
       if (t > a.t0) {
         const k = easeBack(clamp((t - a.t0) / a.dur, 0, 1)), s = T * Math.min(1.1, k);
-        g.fillStyle = landCol(tile.owner, par); rrect(px + (T - s) / 2, py + (T - s) / 2, s, s, T * 0.22 * (1 - Math.min(1, k)) + 0.01); g.fill();
-        if (!a.fx) { a.fx = 1; confetti(i, tile.owner); }
+        g.fillStyle = landCol(Core.ownerOf(st, i), par); rrect(px + (T - s) / 2, py + (T - s) / 2, s, s, T * 0.22 * (1 - Math.min(1, k)) + 0.01); g.fill();
+        if (!a.fx) { a.fx = 1; confetti(i, Core.ownerOf(st, i)); }
       }
-    } else { g.fillStyle = landCol(tile.owner, par); g.fillRect(px, py, T + 0.6, T + 0.6); }
+    } else { g.fillStyle = landCol(Core.ownerOf(st, i), par); g.fillRect(px, py, T + 0.6, T + 0.6); }
   }
   // little wave dashes on open water
   g.strokeStyle = 'rgba(255,255,255,.34)'; g.lineWidth = Math.max(1, T * 0.05); g.lineCap = 'round'; g.beginPath();
@@ -158,7 +159,8 @@ function drawBoard(t) {
 
 function drawBorders(t) {
   const st = G.state, T = R.t, amp = T * 0.05, keys = new Array(N);
-  for (let i = 0; i < N; i++) keys[i] = st.tiles[i].t !== LAND ? -9 : dispOwner(i, t);
+  // borders between provinces; provinces of the same player merge into one shape
+  for (let i = 0; i < N; i++) { const o = st.tiles[i].t !== LAND ? -9 : dispOwner(i, t); keys[i] = o === -9 ? -9 : o >= 0 ? 1000 + o : st.tiles[i].prov; }
   g.beginPath();
   const edge = (x0, y0, x1, y1, id) => {
     const X0 = R.ox + x0 * T, Y0 = R.oy + y0 * T, X1 = R.ox + x1 * T, Y1 = R.oy + y1 * T, vert = x0 === x1;
@@ -183,9 +185,12 @@ function drawScaled(img, px, py, w, h, s) { const dw = w * s, dh = h * s; g.draw
 function drawFeatures(t) {
   const st = G.state, T = R.t;
   for (let i = 0; i < N; i++) {
-    const tile = st.tiles[i]; if (!tile.farm && tile.t !== DOCK) continue;
+    const tile = st.tiles[i]; if (!tile.farm && !tile.harbor) continue;
     const px = R.ox + (i % COLS) * T, py = R.oy + ((i / COLS) | 0) * T;
-    if (tile.t === DOCK) g.drawImage(dockSpr(dockDir(i)), px, py, T, T);
+    if (tile.harbor) {
+      const pr = pierOf(i);
+      if (pr) { const [w, d] = pr; drawScaled(dockSpr(d), R.ox + (w % COLS) * T, R.oy + ((w / COLS) | 0) * T, T, T, A.pop['h' + i] ? popScale(t, A.pop['h' + i]) : 1); }
+    }
     if (tile.farm) drawScaled(houseSpr(ck(dispOwner(i, t))), px + T * 0.02, py + T * 0.02, T * 0.96, T * 0.96, A.pop[i] ? popScale(t, A.pop[i]) : 1);
   }
 }
@@ -243,7 +248,7 @@ function drawPieces(t) {
     if (A.move && A.move.pid === p.id) continue;
     occ.set(p.y * COLS + p.x, p);
   }
-  st.tiles.forEach((tile, i) => { if (tile.castle) items.push({ k: 'castle', i, y: cy(i) - 0.01 }); });
+  st.tiles.forEach((tile, i) => { if (tile.tower) items.push({ k: 'castle', i, y: cy(i) - 0.01 }); });
   for (const p of st.pieces) { const pos = piecePos(p, t); items.push({ k: 'piece', p, pos, y: pos.y + (pos.moving ? 0.02 : 0) }); }
   A.ghosts = A.ghosts.filter(gh => t < gh.until + 260);
   for (const gh of A.ghosts) { const i = gh.piece.y * COLS + gh.piece.x; items.push({ k: 'ghost', gh, y: cy(i) }); }
@@ -253,12 +258,12 @@ function drawPieces(t) {
       const i = it.i, tile = st.tiles[i], o = dispOwner(i, t), busy = occ.has(i);
       const s = busy ? 0.78 : 1, px = R.ox + (i % COLS) * T - (busy ? T * 0.2 : 0), py = R.oy + ((i / COLS) | 0) * T - (busy ? T * 0.07 : 0);
       const pop = A.pop['c' + i] ? popScale(t, A.pop['c' + i]) : 1;
-      drawScaled(castleSpr(ck(o), tile.capital != null ? 1 : 0), px, py - T * 0.02, T, T, s * pop);
+      drawScaled(castleSpr(ck(o)), px, py - T * 0.02, T, T, s * pop);
     } else if (it.k === 'piece') {
       const p = it.p, pos = it.pos, i = p.y * COLS + p.x;
       let x = pos.x, lift = pos.lift, scale = 1;
       let y = pos.y;
-      if (!pos.moving && st.tiles[i].castle) { x += T * 0.15; y += T * 0.04; scale = 0.84; }
+      if (!pos.moving && st.tiles[i].tower) { x += T * 0.15; y += T * 0.04; scale = 0.84; }
       else if (!pos.moving && st.tiles[i].farm) { x += T * 0.1; scale = 0.9; }
       if (G.sel && G.sel.piece === p.id && !G.sel.enemy) lift += T * 0.07 + Math.sin(t / 170) * T * 0.025;
       if (A.spawn[p.id]) scale *= popScale(t, A.spawn[p.id]);
@@ -277,9 +282,32 @@ function drawPieces(t) {
   }
 }
 
+// "Capture" bubbles over pieces standing on a tower they don't own yet
+function drawBubbles(t) {
+  const st = G.state, T = R.t;
+  if (A.move) return;
+  for (const p of st.pieces) {
+    if (!Core.captureFor(st, p)) continue;
+    const i = p.y * COLS + p.x, x = cx(i) + T * 0.05, y = cy(i) - T * 0.78 + Math.sin(t / 260 + i) * T * 0.04;
+    const sz = Math.max(10, Math.round(T * 0.34));
+    g.font = `${sz}px "Lilita One", ui-rounded, system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const w = g.measureText('Capture').width + T * 0.3, h = sz * 1.35;
+    g.fillStyle = p.owner === 0 ? '#f6efdc' : '#ffd8d2'; g.strokeStyle = INK; g.lineWidth = Math.max(2, T * 0.07);
+    rrect(x - w / 2, y - h / 2, w, h, h * 0.35); g.fill(); g.stroke();
+    g.fillStyle = INK; g.fillText('Capture', x, y + 1);
+  }
+}
+
 function drawHints(t) {
-  if (!G.sel || !G.sel.moves) return;
   const T = R.t, pulse = (Math.sin(t / 200) + 1) / 2;
+  if (G.place) {
+    for (const i of G.place.spots) {
+      g.fillStyle = `rgba(255,255,255,${0.35 + pulse * 0.25})`; g.strokeStyle = INK; g.lineWidth = Math.max(1.5, T * 0.05);
+      g.beginPath(); g.arc(cx(i), cy(i), T * 0.17, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    return;
+  }
+  if (!G.sel || !G.sel.moves) return;
   for (const mv of G.sel.moves) {
     const i = mv.to, x = cx(i), y = cy(i);
     if (G.sel.enemy) {
@@ -302,7 +330,7 @@ function drawHints(t) {
       }
       g.stroke();
     } else {
-      const castle = G.state.tiles[i].castle && G.state.tiles[i].owner !== 0;
+      const castle = G.state.tiles[i].tower && Core.ownerOf(G.state, i) !== 0;
       g.fillStyle = castle ? '#ffd447' : 'rgba(255,255,255,.92)'; g.strokeStyle = INK; g.lineWidth = Math.max(1.5, T * 0.055);
       g.beginPath(); g.arc(x, y + (castle ? T * 0.28 : 0), T * (castle ? 0.15 : 0.13), 0, Math.PI * 2); g.fill(); g.stroke();
     }
@@ -399,7 +427,7 @@ function frame() {
     const k = 1 - (t - A.shake.t0) / A.shake.dur; sx = (Math.random() - 0.5) * A.shake.amp * k; sy = (Math.random() - 0.5) * A.shake.amp * k;
   }
   g.save(); g.translate(sx, sy);
-  drawBoard(t); drawFeatures(t); drawMarks(t); drawClouds(t); drawPieces(t); drawHints(t); drawFx(t, dt);
+  drawBoard(t); drawFeatures(t); drawMarks(t); drawClouds(t); drawPieces(t); drawHints(t); drawBubbles(t); drawFx(t, dt);
   g.restore();
 }
 
@@ -409,50 +437,54 @@ function icon(kind, c = 'neutral', px = 96) {
   const key = kind + c + px;
   if (!iconCache.has(key)) {
     let cnv;
-    if (kind === 'castle') cnv = Art.sprite(null, PAL[c], px, { layers: [Art.CASTLE].concat(c !== 'neutral' ? [Art.FLAG] : []) });
-    else if (kind === 'capital') cnv = Art.sprite(null, PAL[c], px, { layers: [Art.CASTLE, Art.FLAG, Art.CROWN] });
+    if (kind === 'tower') cnv = Art.sprite(null, PAL[c], px, { layers: [Art.CASTLE].concat(c !== 'neutral' ? [Art.FLAG] : []) });
     else if (kind === 'farm') cnv = Art.sprite(Art.HOUSE, PAL[c], px);
-    else if (kind === 'dock') cnv = Art.sprite(Art.DOCK, PAL.neutral, px, { inset: 0.8 });
+    else if (kind === 'harbor') cnv = Art.sprite(Art.DOCK, PAL.neutral, px, { inset: 0.8, rot: -Math.PI / 2 });
     else cnv = Art.sprite(Art.PIECES[kind], PAL[c], px, { inset: 0.92 });
     iconCache.set(key, cnv.toDataURL());
   }
   return iconCache.get(key);
 }
+const money = v => (v < 0 ? '−$' : '$') + Math.abs(v);
+const signed = v => (v < 0 ? '−' : '+') + Math.abs(v);
 
-/* ---------- HUD ---------- */
+/* ---------- HUD, shop and messages ---------- */
+const SHOP = UNIT_ORDER.map(u => ({ key: u, name: UNIT[u].name, cost: UNIT[u].cost, note: '−' + UNIT[u].upkeep }))
+  .concat([{ key: 'farm', name: 'Farm', cost: BUILD.farm.cost, note: '+' + BUILD.farm.income, build: 1 }, { key: 'harbor', name: 'Harbour', cost: BUILD.harbor.cost, note: 'sail', build: 1 }]);
+function myTurn() { const st = G.state; return st && G.mode === 'play' && !st.over && !st.players[st.cur].ai && !G.busy; }
+function capturable() {
+  const st = G.state; if (!myTurn()) return null;
+  if (G.sel && G.sel.piece) { const p = st.pieces.find(q => q.id === G.sel.piece); const c = p && p.owner === 0 && Core.captureFor(st, p); if (c) return c; }
+  for (const p of st.pieces) if (p.owner === 0) { const c = Core.captureFor(st, p); if (c) return c; }
+  return null;
+}
 function updateHUD() {
   const st = G.state; if (!st) return;
   if (G.mode === 'play') computeThreats(); else G.threats = [];
   $('#chips').innerHTML = st.players.map(p => {
-    const s = Core.stats(st, p.id);
-    return `<div class="chip ${p.id === st.cur ? 'cur' : ''} ${p.alive ? '' : 'dead'} ${p.ai ? '' : 'you'}" style="--c:${PAL[p.color].css}" aria-label="${esc(p.name)}: ${s.castles} castles, ${p.gold} gold">`
-      + `<span class="cc"><img src="${icon('castle')}" alt="">${s.castles}</span><span class="gg"><i class="coin"></i>${p.gold > 999 ? Math.floor(p.gold / 1000) + 'k' : p.gold}</span></div>`;
+    const inc = Core.incomeOf(st, p.id).total;
+    return `<div class="chip ${p.id === st.cur ? 'cur' : ''} ${p.alive ? '' : 'dead'} ${p.ai ? '' : 'you'}" style="--c:${PAL[p.color].css}" aria-label="${esc(p.name)}: ${money(p.gold)}, ${signed(inc)} per turn">`
+      + `<span class="cc">${p.gold > 9999 ? '$' + Math.floor(p.gold / 1000) + 'k' : money(p.gold)}</span><span class="gg">${p.alive ? signed(inc) : 'out'}</span></div>`;
   }).join('');
-  const me = st.players[0];
-  $('#gold').textContent = me.gold;
-  $('#inc').textContent = '+' + Core.incomeOf(st, 0).total + '/turn';
+  const me = st.players[0], inc = Core.incomeOf(st, 0);
+  $('#gold').textContent = money(me.gold);
+  $('#inc').textContent = signed(inc.total) + '/turn';
   $('#round').textContent = `Round ${Math.min(st.round, st.maxRounds)} of ${st.maxRounds}`;
-  const myTurn = !st.players[st.cur].ai && !st.over;
-  const canTech = Object.keys(TECH).some(k => Core.techState(st, 0, k) === 'ready');
-  $('#techBtn').innerHTML = 'Research' + (canTech && myTurn ? '<i class="dot"></i>' : '');
-  $('#techBtn').disabled = !myTurn || G.busy;
-  $('#skipBtn').disabled = !myTurn || G.busy;
-  $('#skipBtn').textContent = G.skipArm > now() ? 'Skip turn?' : 'Skip';
+  const mine = myTurn();
+  $('#shop').innerHTML = SHOP.map(s => `<button class="card-item ${G.place && G.place.what === s.key ? 'on' : ''}" data-k="${s.key}" ${!mine || me.gold < s.cost ? 'disabled' : ''} aria-label="${s.name}, ${money(s.cost)}">`
+    + `<b>${s.name}</b><span class="ic"><img src="${icon(s.key === 'farm' || s.key === 'harbor' ? s.key : s.key, s.build ? 'yellow' : 'neutral')}" alt=""></span>`
+    + `<span class="pr">${money(s.cost)}<i class="${s.note[0] === '+' ? 'up' : ''}">${s.note}</i></span></button>`).join('');
+  const cap = capturable();
+  $('#capBtn').classList.toggle('hidden', !cap);
+  $('#skipBtn').disabled = !mine;
+  $('#skipBtn').textContent = G.skipArm > now() ? 'Pass turn?' : 'Pass';
   $('#skipBtn').classList.toggle('warn', G.skipArm > now());
-  const ctx = $('#ctxBtn');
-  if (myTurn && !G.busy && G.sel && G.sel.farm != null) {
-    const cost = Core.farmCost(st, 0), why = Core.canBuildFarm(st, 0, G.sel.farm);
-    ctx.classList.remove('hidden'); $('#techBtn').classList.add('hidden');
-    ctx.innerHTML = `Build farm <i class="coin"></i>${cost}`;
-    ctx.disabled = !!why && why !== 'Not enough gold';
-    ctx.dataset.poor = why === 'Not enough gold' ? '1' : '';
-  } else { ctx.classList.add('hidden'); $('#techBtn').classList.remove('hidden'); }
 }
 function setMsg(title, text) { $('#msgTitle').textContent = title; $('#msgText').textContent = text; }
 let toastTimer = 0;
 function toast(text, kind = '') {
   const el = $('#toast'); el.textContent = text; el.className = 'show ' + kind;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = kind; }, 2200);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = kind; }, 2400);
 }
 let bannerTimer = 0;
 function banner(text, color, ms = 1300) {
@@ -460,14 +492,17 @@ function banner(text, color, ms = 1300) {
   el.classList.add('show'); clearTimeout(bannerTimer); bannerTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 function defaultMsg() {
-  const st = G.state;
-  if (G.threats.length) { setMsg('Your castle is under attack!', 'A rival piece can land on the castle ringed in red next turn. Capture it or block the way.'); return; }
-  const s = Core.stats(st, 0);
-  if (s.castles >= Core.HOLD_TO_WIN) { setMsg('Hold on!', `You own ${s.castles} castles. Keep at least ${Core.HOLD_TO_WIN} until your next turn and you win.`); return; }
+  const st = G.state, occ = Core.buildOcc(st);
+  const intruder = st.provs.find(p => p.owner === 0 && occ[p.tower] && occ[p.tower].owner !== 0);
+  if (intruder) { setMsg('Enemy on your tower!', 'Knock that piece off this turn or it captures the whole province.'); return; }
+  if (G.threats.length) { setMsg('Tower in danger', 'A rival piece can reach the tower ringed in red. Guard it or strike first.'); return; }
+  if (capturable()) { setMsg('Ready to capture', 'Your piece stands on a tower. Press Capture to take the whole province.'); return; }
+  const pct = Math.round(100 * Core.stats(st, 0).land / Core.landTotal(st));
   const tips = [
-    'Tap a piece, then a dot. Every square it crosses turns your colour.',
-    'Tap one of your castles to recruit. Tap your own empty land to build a farm.',
-    `Hold ${Core.HOLD_TO_WIN} castles for a full round, or take every rival capital.`,
+    'One action per turn: move a piece, capture a tower, buy a piece or build.',
+    'Move onto a tower, then press Capture next turn to take its province.',
+    'Every square you own pays $1 a turn. Each piece costs upkeep.',
+    `You hold ${pct}% of the land. Rule ${Math.round(Core.DOMINATION * 100)}% at the start of your turn to win.`,
   ];
   setMsg('Your turn', tips[st.round % tips.length]);
 }
@@ -479,9 +514,7 @@ function sheet(html, cls = '', center = false) {
   layer.innerHTML = `<div class="overlay ${center ? 'center' : ''}" data-close="1"><div class="card ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
   return layer.firstElementChild;
 }
-layer.addEventListener('click', e => {
-  if (e.target.dataset && e.target.dataset.close) { Sfx.click(); closeSheet(); }
-});
+layer.addEventListener('click', e => { if (e.target.dataset && e.target.dataset.close) { Sfx.click(); closeSheet(); } });
 // Back: Android back button and Escape on desktop
 function goBack() {
   if (G.mode === 'title') {
@@ -490,6 +523,7 @@ function goBack() {
     return;
   }
   if (layer.innerHTML) { if (!document.getElementById('oAgain')) closeSheet(); return; }
+  if (G.place || G.sel) { G.place = null; clearSel(); defaultMsg(); return; }
   openMenu();
 }
 Platform.onBack(goBack);
@@ -500,84 +534,27 @@ document.addEventListener('keydown', e => {
   if (k === 'escape') { e.preventDefault(); goBack(); return; }
   if (k === 'f11') { e.preventDefault(); Platform.toggleFullscreen(); return; }
   if (G.mode !== 'play' || layer.innerHTML) return;
-  if (k === 'r' && !$('#techBtn').disabled) openTech();
+  if (k === 'c' && capturable()) $('#capBtn').click();
   else if (k === 'u') undo();
   else if (k === 'h') openHelp();
 });
 
-function openRecruit(i) {
-  const st = G.state, me = st.players[0], c = me.color, tile = st.tiles[i];
-  const used = me.recruited.includes(i);
-  const rows = UNIT_ORDER.map(u => {
-    const un = UNIT[u], locked = !me.unlocked.includes(u), poor = me.gold < un.cost;
-    return `<button class="unit ${locked ? 'locked' : poor ? 'poor' : ''}" data-u="${u}" style="--c:${PAL[c].dark}">`
-      + `<img src="${icon(u, c)}" alt=""><span class="tx"><b>${un.name}</b><small>${un.rule}</small></span>`
-      + `<span class="price">${locked ? 'Research' : `<i class="coin"></i>${un.cost}`}</span></button>`;
-  }).join('');
-  const el = sheet(`<h2>${tile.capital != null ? 'Your capital' : 'Your castle'}</h2>
-    <p class="sub">${used ? 'This castle already recruited this turn. Try another castle, or come back next turn.' : 'Recruit one piece here each turn. It can move straight away.'} You have <b>${me.gold}</b> gold.</p>
-    <div class="units">${rows}</div><div class="row"><button class="btn" data-close="1">Close</button></div>`);
-  el.querySelectorAll('.unit').forEach(b => b.addEventListener('click', () => {
-    const u = b.dataset.u, why = Core.canRecruit(st, 0, u, i);
-    if (why === 'Research it first') { openTech(); return; }
-    if (why) { toast(why, 'bad'); Sfx.click(); return; }
-    const p = Core.recruit(st, 0, u, i);
-    A.spawn[p.id] = now(); ring(i, PAL[c].piece); Sfx.pop();
-    closeSheet(); clearSel(); updateHUD();
-    setMsg(`${UNIT[u].name} recruited`, 'It can move this turn. ' + UNIT[u].rule);
-  }));
-}
-
-const TREE = [
-  { u: 'pawn', x: 32, y: 0 }, { u: 'knight', x: 68, y: 0 },
-  { u: 'bishop', x: 25, y: 124 }, { u: 'rook', x: 75, y: 124 },
-  { u: 'wizard', x: 12, y: 248 }, { u: 'queen', x: 50, y: 248 }, { u: 'catapult', x: 88, y: 248 },
-];
-function openTech() {
-  const st = G.state, me = st.players[0];
-  const node = n => {
-    const u = n.u, t = TECH[u];
-    const state = !t ? 'done' : Core.techState(st, 0, u);
-    const foot = state === 'done' ? 'Owned' : state === 'locked' ? 'Needs ' + t.req.filter(r => !me.unlocked.includes(r)).map(r => UNIT[r].name).join(' + ') : `<i class="coin"></i>${t.cost}`;
-    return `<button class="node ${state}" data-u="${u}" style="left:${n.x}%;top:${n.y}px" aria-label="${UNIT[u].name}: ${state}">
-      <span class="box"><img src="${icon(u, 'neutral')}" alt=""></span><span class="nm">${UNIT[u].name}</span><span class="ct">${foot}</span></button>`;
-  };
-  const lines = `<svg aria-hidden="true">
-    <line x1="32%" y1="101" x2="32%" y2="112"/><line x1="68%" y1="101" x2="68%" y2="112"/>
-    <line x1="25%" y1="112" x2="75%" y2="112"/><line x1="25%" y1="112" x2="25%" y2="124"/><line x1="75%" y1="112" x2="75%" y2="124"/>
-    <line x1="25%" y1="225" x2="25%" y2="236"/><line x1="75%" y1="225" x2="75%" y2="236"/>
-    <line x1="12%" y1="236" x2="88%" y2="236"/><line x1="12%" y1="236" x2="12%" y2="248"/><line x1="50%" y1="236" x2="50%" y2="248"/><line x1="88%" y1="236" x2="88%" y2="248"/></svg>`;
-  const el = sheet(`<h2>Research</h2><p class="sub">Unlock new pieces to recruit. You have <b>${me.gold}</b> gold.</p>
-    <div class="tree">${lines}${TREE.map(node).join('')}</div>
-    <div class="row"><button class="btn" data-close="1">Close</button></div>`, 'tree-card');
-  el.querySelectorAll('.node').forEach(b => b.addEventListener('click', () => {
-    const u = b.dataset.u, s = TECH[u] ? Core.techState(st, 0, u) : 'done';
-    if (s === 'ready') {
-      Core.research(st, 0, u); Sfx.castle(); updateHUD(); openTech();
-      toast(`${UNIT[u].name} unlocked. Recruit it at any castle you own.`, 'good');
-    } else if (s === 'poor') { toast(`${UNIT[u].name} costs ${TECH[u].cost} gold`, 'bad'); Sfx.click(); }
-    else if (s === 'locked') { toast('Research ' + TECH[u].req.map(r => UNIT[r].name).join(' and ') + ' first', 'bad'); Sfx.click(); }
-    else { toast(UNIT[u].rule); }
-  }));
-}
-
 function helpHTML() {
-  const c = 'green';
-  return `<h2>How to play</h2><p class="sub">Chess pieces, island kingdoms. You play green.</p><ul class="help">
-    <li><img src="${icon('knight', c)}" alt=""><span><b>One move per turn.</b> Pieces move like chess pieces. Every square a piece crosses or lands on becomes your land.</span></li>
-    <li><img src="${icon('capital', c)}" alt=""><span><b>Win:</b> hold ${Core.HOLD_TO_WIN} castles for a full round, or take every rival's capital (the castle with the crown). Lose your own capital and you're out.</span></li>
-    <li><img src="${icon('castle', c)}" alt=""><span><b>Castles:</b> land a piece on one to take it. Each gives +2 gold a turn and lets you recruit one piece a turn.</span></li>
-    <li><img src="${icon('farm', c)}" alt=""><span><b>Farms:</b> build them on your land for +1 gold a turn. Whoever owns the square owns the farm, so cross a rival's farm to steal it. Every 8 squares of land also pays +1.</span></li>
-    <li><img src="${icon('dock')}" alt=""><span><b>Harbours:</b> a piece standing on a dock can sail straight across open water and land on any shore.</span></li>
-    <li><img src="${icon('catapult', c)}" alt=""><span><b>Research</b> unlocks bishops, rooks, wizards, catapults and the queen. Wizards paint the 8 squares around them; catapults knock out pieces 2 or 3 squares away.</span></li>
-    <li><img src="${icon('pawn', c)}" alt=""><span><b>Pawns</b> step 1 square straight in any direction and capture diagonally. Knights jump over water.</span></li>
+  const c = 'yellow';
+  return `<h2>How to play</h2><p class="sub">Chess pieces at war over a new island every game. You play yellow.</p><ul class="help">
+    <li><img src="${icon('knight', c)}" alt=""><span><b>One action per turn:</b> move a piece, capture a tower, buy a piece or build. Pieces move like chess pieces.</span></li>
+    <li><img src="${icon('tower', c)}" alt=""><span><b>Provinces:</b> the island is split into provinces, each with a tower. Move a piece onto a tower, then press <b>Capture</b> on a later turn to take the whole province.</span></li>
+    <li><img src="${icon('pawn', c)}" alt=""><span><b>Money:</b> every square you own pays $1 each turn. Pieces cost money to buy and upkeep every turn. If you can't pay, your newest pieces leave.</span></li>
+    <li><img src="${icon('farm', c)}" alt=""><span><b>Farms</b> cost $20 and pay +$4 a turn, but they're destroyed if someone captures the province.</span></li>
+    <li><img src="${icon('harbor')}" alt=""><span><b>Harbours</b> go on the shore. A piece standing on one can sail across water and land on any coast.</span></li>
+    <li><img src="${icon('catapult', c)}" alt=""><span><b>Win:</b> rule ${Math.round(Core.DOMINATION * 100)}% of the land at the start of your turn, or knock everyone out. Lose your last province and you're out.</span></li>
   </ul>`;
 }
 function openHelp() { sheet(helpHTML() + '<div class="row"><button class="btn primary" data-close="1">Got it</button></div>'); }
 
 function openMenu() {
-  const canUndo = G.undo.length > 0 && !G.busy && G.state && !G.state.players[G.state.cur].ai;
-  const el = sheet(`<h2>Menu</h2><p class="sub">${esc(G.state ? `Round ${G.state.round}. ${Core.DIFF[G.state.difficulty] ? G.state.difficulty[0].toUpperCase() + G.state.difficulty.slice(1) : ''} AI.` : '')}</p>
+  const canUndo = G.undo.length > 0 && myTurn();
+  const el = sheet(`<h2>Menu</h2><p class="sub">${esc(`Round ${G.state.round}. ${G.state.difficulty[0].toUpperCase() + G.state.difficulty.slice(1)} AI.`)}</p>
     <div class="menu">
       <button class="btn primary" data-close="1">Resume</button>
       <button class="btn" id="mUndo" ${canUndo ? '' : 'disabled'}>Undo turn</button>
@@ -587,7 +564,7 @@ function openMenu() {
       <button class="btn" id="mFull">Fullscreen</button>
       <button class="btn warn" id="mQuit">Quit to title</button>
       ${Platform.native ? '<button class="btn warn" id="mExit">Exit game</button>' : ''}
-    </div><p class="sub" style="margin:12px 0 0;text-align:center">Gambit Isles v${esc(Platform.version)}${Platform.kind === 'desktop' ? ' · Esc menu · R research · U undo · F11 fullscreen' : ''}</p>`, '', true);
+    </div><p class="sub" style="margin:12px 0 0;text-align:center">Gambit Isles v${esc(Platform.version)}${Platform.kind === 'desktop' ? ' · Esc menu · C capture · U undo · F11 fullscreen' : ''}</p>`, '', true);
   el.querySelector('#mFull').onclick = () => { closeSheet(); Platform.toggleFullscreen(); };
   const ex = el.querySelector('#mExit'); if (ex) ex.onclick = () => Platform.exit();
   if (Platform.kind === 'android') el.querySelector('#mFull').remove();
@@ -598,20 +575,24 @@ function openMenu() {
   el.querySelector('#mQuit').onclick = () => { closeSheet(); toTitle(); };
 }
 $('#menuBtn').onclick = () => { Sfx.click(); if (G.mode === 'play') openMenu(); };
-$('#techBtn').onclick = () => { Sfx.click(); openTech(); };
 $('#skipBtn').onclick = () => {
-  if (G.busy) return;
-  if (G.skipArm > now()) { G.skipArm = 0; clearSel(); finishHumanTurn(); return; }
+  if (!myTurn()) return;
+  if (G.skipArm > now()) { G.skipArm = 0; humanAction({ kind: 'pass' }); return; }
   G.skipArm = now() + 2500; Sfx.click(); updateHUD(); setTimeout(updateHUD, 2600);
 };
-$('#ctxBtn').onclick = () => {
-  const st = G.state, i = G.sel && G.sel.farm;
-  if (i == null) return;
-  const why = Core.canBuildFarm(st, 0, i);
-  if (why) { toast(why === 'Not enough gold' ? `A farm costs ${Core.farmCost(st, 0)} gold` : why, 'bad'); return; }
-  Core.buildFarm(st, 0, i); A.pop[i] = now(); Sfx.pop(); floatText(i, '+1/turn', '#ffd447');
-  clearSel(); updateHUD(); setMsg('Farm built', 'It pays +1 gold at the start of each of your turns, as long as the square stays yours.');
-};
+$('#capBtn').onclick = () => { const c = capturable(); if (c) humanAction(c); };
+$('#shop').addEventListener('click', e => {
+  const b = e.target.closest('.card-item'); if (!b || !myTurn()) return;
+  const k = b.dataset.k, item = SHOP.find(s => s.key === k), st = G.state;
+  if (G.place && G.place.what === k) { G.place = null; Sfx.click(); defaultMsg(); updateHUD(); return; }
+  if (st.players[0].gold < item.cost) { toast(`${item.name} costs ${money(item.cost)}`, 'bad'); return; }
+  const spots = Core.placeSpots(st, 0, k);
+  if (!spots.length) { toast(k === 'harbor' ? 'You need a free shore square on your land' : 'No free square on your land', 'bad'); return; }
+  G.sel = null; G.place = { what: k, spots }; Sfx.click();
+  const rule = UNIT[k] ? `${UNIT[k].rule} Upkeep ${money(UNIT[k].upkeep)} a turn.` : BUILD[k].rule;
+  setMsg(`Place your ${item.name.toLowerCase()} · ${money(item.cost)}`, 'Tap a glowing square on your land. ' + rule);
+  updateHUD();
+});
 
 /* ---------- selection & input ---------- */
 function clearSel() { G.sel = null; updateHUD(); }
@@ -624,9 +605,9 @@ function selectPiece(p) {
   const st = G.state, i = p.y * COLS + p.x, tile = st.tiles[i];
   const moves = dedupe(Core.movesForPiece(st, p));
   G.sel = { piece: p.id, i, moves };
-  const where = tile.t === WATER ? ' At sea: sails in straight lines and can land on any shore.' : tile.t === DOCK ? ' On a harbour: can also set sail.'
-    : tile.castle ? ' Move it off this castle to recruit here.' : '';
-  setMsg(UNIT[p.type].name, moves.length ? UNIT[p.type].rule + where : 'No moves from here right now.');
+  const where = tile.t === WATER ? ' At sea: sails in straight lines and can land on any shore.' : tile.harbor ? ' On a harbour: can also set sail.' : '';
+  const cap = Core.captureFor(st, p) ? ' Press Capture to take this province.' : '';
+  setMsg(`${UNIT[p.type].name} · upkeep ${money(UNIT[p.type].upkeep)}`, (moves.length ? UNIT[p.type].rule : 'No moves from here right now.') + where + cap);
   Sfx.click(); updateHUD();
 }
 function inspectEnemy(p) {
@@ -638,42 +619,40 @@ function inspectEnemy(p) {
 }
 function describeTile(i) {
   const st = G.state, t = st.tiles[i];
-  if (t.t === DOCK) return ['Harbour', 'A piece standing on this dock can sail across open water and land on any shore.'];
-  if (t.t === WATER) return ['Open water', 'Reach it from a harbour. Knights can jump over it.'];
-  const who = t.owner < 0 ? null : nameOf(t.owner);
-  if (t.castle) {
-    if (t.capital != null && t.owner !== 0) return [`${who}'s capital`, `Take it and ${who} is out of the game.`];
-    if (t.owner < 0) return ['Free castle', 'Land a piece on it to claim it: +2 gold a turn and a place to recruit.'];
-    if (t.owner !== 0) return [`${who}'s castle`, 'Land a piece on it to take it.'];
-  }
-  if (t.farm) return t.owner === 0 ? ['Your farm', '+1 gold every turn. A rival who crosses this square steals it.'] : [t.owner < 0 ? 'Abandoned farm' : `${who}'s farm`, 'Move a piece across it to make it yours.'];
-  if (t.owner < 0) return ['Unclaimed land', 'Move a piece across it to claim it.'];
-  if (t.owner !== 0) return [`${who}'s land`, 'Cross it with your pieces to take it over.'];
-  return ['Your land', 'Every 8 squares of land pay +1 gold a turn.'];
+  if (t.t === WATER) return ['Open water', 'Build a harbour on your shore to sail. Knights can jump over water.'];
+  const pv = st.provs[t.prov], o = pv.owner, who = o < 0 ? null : nameOf(o);
+  const head = o === 0 ? 'Your province' : o < 0 ? 'Free province' : `${who}'s province`;
+  const bits = [`${pv.size} squares, worth ${money(pv.size)} a turn.`];
+  if (t.tower) bits.push(o === 0 ? 'Keep enemies off this tower.' : 'Stand a piece on this tower, then press Capture.');
+  else if (t.farm) bits.push('Farm: +$4 a turn, lost if the province falls.');
+  else if (t.harbor) bits.push('Harbour: pieces here can sail.');
+  else if (o === 0) bits.push('Buy pieces or build here from the shop below.');
+  return [head, bits.join(' ')];
 }
 function onTap(x, y) {
   const st = G.state;
   if (G.mode !== 'play' || !st || st.over) return;
-  const myTurn = !st.players[st.cur].ai && !G.busy;
-  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) { clearSel(); if (myTurn) defaultMsg(); return; }
-  const i = y * COLS + x, t = st.tiles[i];
+  const mine = myTurn();
+  const inside = x >= 0 && y >= 0 && x < COLS && y < ROWS, i = y * COLS + x;
+  if (G.place) {
+    if (mine && inside && G.place.spots.includes(i)) {
+      const k = G.place.what; G.place = null;
+      humanAction(UNIT[k] ? { kind: 'buy', unit: k, at: i } : { kind: k, at: i });
+    } else { G.place = null; Sfx.click(); defaultMsg(); updateHUD(); }
+    return;
+  }
+  if (!inside) { clearSel(); if (mine) defaultMsg(); return; }
   const occ = Core.buildOcc(st), o = occ[i];
-  if (myTurn && G.sel && !G.sel.enemy && G.sel.moves) {
+  if (mine && G.sel && !G.sel.enemy && G.sel.moves) {
     const mv = G.sel.moves.find(m => m.to === i);
-    if (mv) { humanMove(mv); return; }
+    if (mv) { humanAction(mv); return; }
   }
   if (o && o.owner === 0) {
     if (G.sel && G.sel.piece === o.id) { clearSel(); defaultMsg(); return; }
-    if (myTurn) selectPiece(o); else { G.sel = { i }; setMsg(UNIT[o.type].name, UNIT[o.type].rule); updateHUD(); }
+    if (mine) selectPiece(o); else { G.sel = { i }; setMsg(UNIT[o.type].name, UNIT[o.type].rule); updateHUD(); }
     return;
   }
   if (o) { inspectEnemy(o); return; }
-  if (myTurn && t.castle && t.owner === 0) { G.sel = { i }; updateHUD(); Sfx.click(); openRecruit(i); return; }
-  if (myTurn && t.t === LAND && t.owner === 0 && !t.castle && !t.farm) {
-    G.sel = { i, farm: i }; Sfx.click();
-    setMsg('Your land', `Build a farm here for ${Core.farmCost(st, 0)} gold. It pays +1 gold every turn.`);
-    updateHUD(); return;
-  }
   G.sel = { i }; const [a, b] = describeTile(i); setMsg(a, b); Sfx.click(); updateHUD();
 }
 let down = null;
@@ -691,11 +670,16 @@ function computeThreats() {
   const st = G.state; G.threats = [];
   if (!st || st.over || !st.players[0].alive) return;
   const occ = Core.buildOcc(st), atk = Core.attackMap(st, occ, q => q.owner !== 0);
-  st.tiles.forEach((t, i) => { if (t.castle && t.owner === 0 && atk.cnt[i] > 0) G.threats.push(i); });
+  for (const pv of st.provs) {
+    if (pv.owner !== 0) continue;
+    const o = occ[pv.tower];
+    if (atk.cnt[pv.tower] > 0 || (o && o.owner !== 0)) G.threats.push(pv.tower);
+  }
 }
 async function animateEvent(ev, token) {
-  const sp = speed() * (G.state.players[ev.owner].ai ? 1.25 : 1), t0 = now();
-  const col = PAL[ck(ev.owner)];
+  const st = G.state, sp = speed() * (st.players[ev.owner].ai ? 1.25 : 1), t0 = now();
+  const live = G.mode === 'play' && !st.aiAll, col = PAL[ck(ev.owner)];
+  if (ev.kind === 'pass') { if (live && ev.owner !== 0) toast(`${nameOf(ev.owner)} waits`); await wait(200 / sp); return; }
   if (ev.kind === 'shoot') {
     const dur = 460 / sp;
     A.shot = { from: ev.from, to: ev.to, t0, dur };
@@ -704,54 +688,47 @@ async function animateEvent(ev, token) {
     burst(ev.to, ev.captured); Sfx.capture(); shake(5);
     await wait(220 / sp); return;
   }
-  const hop = ev.type === 'knight' && ev.kind === 'move';
-  const pts = hop ? [ev.from, ev.to] : [ev.from, ...ev.path];
-  const steps = pts.length - 1;
-  const dur = (hop ? 360 : Math.min(760, 150 + steps * 105)) / sp;
-  A.move = { pid: ev.pid, pts, t0, dur, hop };
-  if (ev.captured) A.ghosts.push({ piece: ev.captured, until: t0 + dur });
-  ev.painted.forEach((pt, n) => {
-    const k = hop ? 1 : ev.path.indexOf(pt.i) + 1;
-    const at = t0 + Math.max(0, (k / steps) * dur - 70 / sp);
-    A.paint[pt.i] = { prev: pt.prev, t0: at, dur: 280 };
-    setTimeout(() => { if (token === G.token) Sfx.paint(n); }, at - t0);
-  });
-  hop ? Sfx.hop() : Sfx.move();
-  await wait(dur);
-  if (A.move && A.move.pid === ev.pid) A.move = null;
-  if (ev.captured) { burst(ev.to, ev.captured); Sfx.capture(); shake(ev.owner === 0 || ev.captured.owner === 0 ? 5 : 3); }
-  if (ev.aura.length) {
-    const ta = now();
-    ev.aura.forEach((pt, k) => { A.paint[pt.i] = { prev: pt.prev, t0: ta + k * 45 / sp, dur: 280 }; });
-    ring(ev.to, col.piece); Sfx.pop();
-    await wait((ev.aura.length * 45 + 260) / sp);
+  if (ev.kind === 'move' || ev.kind === 'sail') {
+    const hop = ev.type === 'knight' && ev.kind === 'move';
+    const pts = hop ? [ev.from, ev.to] : [ev.from, ...ev.path];
+    const dur = (hop ? 360 : Math.min(760, 150 + (pts.length - 1) * 105)) / sp;
+    A.move = { pid: ev.pid, pts, t0, dur, hop };
+    if (ev.captured) A.ghosts.push({ piece: ev.captured, until: t0 + dur });
+    hop ? Sfx.hop() : Sfx.move();
+    await wait(dur);
+    if (A.move && A.move.pid === ev.pid) A.move = null;
+    if (ev.captured) { burst(ev.to, ev.captured); Sfx.capture(); shake(ev.owner === 0 || ev.captured.owner === 0 ? 5 : 3); }
+    const t = st.tiles[ev.to];
+    if (live && t.tower && st.provs[t.prov].owner === 0 && ev.owner !== 0) { toast(`${nameOf(ev.owner)} is on your tower! Knock it off now.`, 'bad'); Sfx.lost(); }
+    await wait(110 / sp); return;
   }
-  const live = G.mode === 'play' && !G.state.aiAll;
-  if (ev.castle) {
-    A.pop['c' + ev.to] = now(); ring(ev.to, col.light);
-    const mine = live && ev.owner === 0, lostMine = live && ev.castle.prev === 0;
-    if (mine) { Sfx.castle(); floatText(ev.to, ev.castle.capital >= 0 ? 'Capital taken!' : 'Castle!', '#ffd447', 0, true); }
-    else if (lostMine) { Sfx.lost(); toast(`${nameOf(ev.owner)} took your ${ev.castle.capital === 0 ? 'capital' : 'castle'}!`, 'bad'); }
+  if (ev.kind === 'capture') {
+    const pv = st.provs[ev.flipped.prov], [tx, ty] = XY(pv.tower);
+    for (const c of pv.cells) { const [x, y] = XY(c); A.paint[c] = { prev: ev.flipped.prev, t0: t0 + Math.max(Math.abs(x - tx), Math.abs(y - ty)) * 70 / sp, dur: 300 }; }
+    for (const f of ev.flipped.razed) { burst(f, null); }
+    A.pop['c' + pv.tower] = t0; ring(pv.tower, col.light);
+    floatText(pv.tower, `+${pv.size}`, '#ffd447', 120, true);
+    if (live && ev.owner === 0) { Sfx.castle(); toast(`Province taken! +${money(pv.size)} a turn${ev.flipped.razed.length ? `, ${ev.flipped.razed.length} farm${ev.flipped.razed.length > 1 ? 's' : ''} razed` : ''}`, 'good'); }
+    else if (live && ev.flipped.prev === 0) { Sfx.lost(); toast(`${nameOf(ev.owner)} captured one of your provinces!`, 'bad'); shake(5); }
     else if (live) Sfx.pop();
-  }
-  for (const el of ev.eliminated) {
-    const tE = now();
-    el.pieces.forEach(p => A.ghosts.push({ piece: p, until: tE + 300 }));
-    el.tiles.forEach(i => { A.paint[i] = { prev: el.pid, t0: tE + Math.random() * 300, dur: 300 }; });
-    if (live && el.pid !== 0) {
-      banner(`${nameOf(el.pid)} is out!`, PAL[ck(ev.owner)].css, 1800);
-      if (ev.owner === 0 && ev.plunder) floatText(ev.to, `+${ev.plunder} plunder`, '#ffd447', 500);
+    for (const el of ev.eliminated) {
+      el.pieces.forEach(p => A.ghosts.push({ piece: p, until: t0 + 400 }));
+      if (live && el.pid !== 0) banner(`${nameOf(el.pid)} is out!`, col.css, 1800);
+      shake(6);
     }
-    shake(6);
+    await wait((450 + 6 * 70) / sp); return;
   }
-  if (live && ev.owner !== 0 && !G.state.over) {
-    const s = Core.stats(G.state, ev.owner);
-    if (s.castles >= Core.HOLD_TO_WIN && ev.castle) toast(`${nameOf(ev.owner)} holds ${s.castles} castles! Take one back before their next turn.`, 'bad');
+  if (ev.kind === 'buy') {
+    A.spawn[ev.pid] = t0; ring(ev.to, col.piece);
+    if (live) { Sfx.pop(); if (ev.owner !== 0) toast(`${nameOf(ev.owner)} bought a ${UNIT[ev.unit].name.toLowerCase()}`); }
+    await wait(320 / sp); return;
   }
-  if (live && ev.owner === 0 && ev.castle && Core.stats(G.state, 0).castles >= Core.HOLD_TO_WIN && !G.state.over) {
-    toast(`${Core.HOLD_TO_WIN} castles! Hold them until your next turn to win.`, 'good');
+  if (ev.kind === 'farm' || ev.kind === 'harbor') {
+    A.pop[ev.kind === 'farm' ? ev.to : 'h' + ev.to] = t0;
+    if (ev.kind === 'farm') floatText(ev.to, '+$4', '#ffd447', 150);
+    if (live) Sfx.pop();
+    await wait(320 / sp);
   }
-  await wait((ev.castle || ev.eliminated.length ? 420 : 110) / sp);
 }
 
 function snapshot() { return JSON.stringify(G.state); }
@@ -766,51 +743,47 @@ function humanTurn(token) {
   return new Promise(res => {
     G.humanResolve = () => { G.humanResolve = null; res(); };
     if (token !== G.token) { res(); return; }
-    pushUndo(); saveGame(); computeThreats();
-    G.busy = false; G.sel = null;
-    banner('Your turn', PAL.green.css, 1000);
-    if (G.threats.length) { toast('Your castle is under attack!', 'bad'); Sfx.lost(); }
+    pushUndo(); saveGame();
+    G.busy = false; G.sel = null; G.place = null;
+    computeThreats();
+    banner('Your turn', PAL.yellow.css, 1000);
     defaultMsg(); updateHUD();
   });
 }
 function finishHumanTurn() { G.busy = true; updateHUD(); if (G.humanResolve) G.humanResolve(); }
-async function humanMove(mv) {
+async function humanAction(a) {
   const token = G.token;
-  G.busy = true; G.sel = null; updateHUD();
-  const ev = Core.applyMove(G.state, mv);
-  setMsg(UNIT[ev.type].name + (ev.kind === 'shoot' ? ' fires!' : ' moves'), ev.painted.length ? `+${ev.painted.length} square${ev.painted.length > 1 ? 's' : ''} of land.` : ' ');
+  if (!myTurn()) return;
+  G.busy = true; G.sel = null; G.place = null; G.skipArm = 0; updateHUD();
+  const ev = Core.applyAction(G.state, a);
   await animateEvent(ev, token);
   if (token !== G.token) return;
-  updateHUD();
   finishHumanTurn();
 }
+const humanMove = humanAction;
 async function aiTurn(pid, token) {
   const st = G.state, pl = st.players[pid], sp = speed();
   G.busy = true; updateHUD();
-  if (G.mode === 'play') { banner(`${pl.name}'s turn`, PAL[pl.color].css, 900); setMsg(`${pl.name} is thinking…`, 'Watch the board. Tap a rival piece any time to see where it can strike.'); }
-  await wait(320 / sp);
-  for (let k = 0; k < 8; k++) {
-    if (token !== G.token) return;
-    const a = Core.aiEconomyAction(st, pid); if (!a) break;
-    const res = Core.applyEconomy(st, pid, a); if (!res) break;
-    if (a.kind === 'recruit') { A.spawn[res.id] = now(); ring(a.i, PAL[pl.color].piece); }
-    else if (a.kind === 'farm') { A.pop[a.i] = now(); }
-    else if (a.kind === 'research' && G.mode === 'play') toast(`${pl.name} researched the ${UNIT[a.tech].name.toLowerCase()}`);
-    if (G.mode === 'play') Sfx.pop();
-    updateHUD(); await wait(260 / sp);
-  }
+  if (G.mode === 'play') { banner(`${pl.name}'s turn`, PAL[pl.color].css, 800); setMsg(`${pl.name} is thinking…`, 'Tap a rival piece any time to see where it can strike.'); }
+  await wait(280 / sp);
   if (token !== G.token) return;
-  const mv = Core.aiChooseMove(st, pid);
-  if (mv) { const ev = Core.applyMove(st, mv); updateHUD(); await animateEvent(ev, token); }
-  await wait(150 / sp);
+  const a = Core.aiChooseAction(st, pid);
+  const ev = Core.applyAction(st, a); updateHUD();
+  await animateEvent(ev, token);
+  await wait(120 / sp);
 }
-async function showIncome(inc, token) {
-  const st = G.state; let k = 0;
-  st.tiles.forEach((t, i) => {
-    if (t.t !== LAND || t.owner !== 0) return;
-    if (t.castle) floatText(i, '+2', '#ffd447', k++ * 70);
-    else if (t.farm) floatText(i, '+1', '#ffd447', k++ * 70);
-  });
+async function onTurnStart(inc) {
+  const st = G.state, pid = st.cur, live = G.mode === 'play' && !st.aiAll;
+  if (inc && inc.deserted && inc.deserted.length) {
+    inc.deserted.forEach(p => A.ghosts.push({ piece: p, until: now() + 200 }));
+    if (live && pid === 0) toast(`You couldn't pay upkeep: ${inc.deserted.length} piece${inc.deserted.length > 1 ? 's' : ''} left`, 'bad');
+  }
+  if (!live || pid !== 0 || !inc) return;
+  let k = 0;
+  for (const pv of st.provs) if (pv.owner === 0) {
+    const farms = pv.cells.filter(c => st.tiles[c].farm).length;
+    floatText(pv.tower, `+$${pv.size + farms * BUILD.farm.income}`, '#ffd447', k++ * 80);
+  }
   for (let n = 0; n < Math.min(k, 5); n++) Sfx.coin(n);
   updateHUD();
   await wait(Math.min(500, 150 + k * 40));
@@ -826,7 +799,7 @@ async function loop(token) {
     const inc = Core.endTurn(st);
     updateHUD();
     if (st.over) break;
-    if (inc && !st.players[st.cur].ai && G.mode === 'play') await showIncome(inc, token);
+    await onTurnStart(inc);
   }
   if (token !== G.token) return;
   if (G.mode === 'title') { await wait(1500); if (token === G.token) startDemo(); return; }
@@ -837,7 +810,7 @@ function resetFx() {
   A.paint = {}; A.move = null; A.shot = null; A.ghosts = []; A.spawn = {}; A.pop = {}; A.parts = []; A.texts = []; A.rings = [];
 }
 function startGame(state) {
-  G.token++; G.mode = 'play'; G.state = state; G.sel = null; G.busy = true; G.skipArm = 0;
+  G.token++; G.mode = 'play'; G.state = state; G.sel = null; G.place = null; G.busy = true; G.skipArm = 0;
   resetFx(); closeSheet();
   $('#app').classList.remove('titlemode');
   layout(); updateHUD();
@@ -847,11 +820,11 @@ function newGame(seed) {
   G.undo = [];
   const st = Core.newGame({ players: prefs.players, difficulty: prefs.difficulty, seed });
   startGame(st);
-  showIncome(null, G.token);
-  if (!prefs.seenHelp) { prefs.seenHelp = true; savePrefs(); openHelp(); }
+  onTurnStart({});
+  if (!prefs.seenHelp2) { prefs.seenHelp2 = true; savePrefs(); openHelp(); }
 }
 function undo() {
-  if (G.busy || !G.undo.length) return;
+  if (!myTurn() || !G.undo.length) return;
   const cur = snapshot();
   let target = G.undo[G.undo.length - 1];
   if (target === cur) { if (G.undo.length < 2) { toast('Nothing to undo yet'); return; } G.undo.pop(); target = G.undo[G.undo.length - 1]; }
@@ -865,15 +838,15 @@ function gameOver() {
   store.del(SAVE);
   G.busy = true; updateHUD();
   won ? Sfx.win() : Sfx.lose();
-  const s = Core.stats(st, 0), w = st.players[st.winner];
+  const s = Core.stats(st, 0), w = st.players[st.winner], pct = p => Math.round(100 * Core.stats(st, p).land / Core.landTotal(st));
   const why = won
-    ? (st.reason === 'castles' ? `You held ${s.castles} castles for a full round.` : st.reason === 'time' ? 'Time ran out and you owned the most castles.' : 'Every rival capital has fallen.')
-    : (!st.players[0].alive ? `Your capital fell. ${w.name} rules the islands.` : st.reason === 'castles' ? `${w.name} held ${Core.stats(st, w.id).castles} castles for a full round.` : `Time ran out. ${w.name} owned the most castles.`);
+    ? (st.reason === 'domination' ? `You rule ${pct(0)}% of the island.` : st.reason === 'time' ? 'Time ran out and you held the most land.' : 'Every rival has been knocked out.')
+    : (!st.players[0].alive ? `Your last province fell. ${w.name} rules the island.` : st.reason === 'domination' ? `${w.name} rules ${pct(w.id)}% of the island.` : `Time ran out. ${w.name} held the most land.`);
   setMsg(won ? 'Victory!' : 'Game over', why);
   setTimeout(() => {
     const el = sheet(`<div style="text-align:center"><h2 class="over-title" style="color:${won ? 'var(--lime)' : 'var(--coral)'}">${won ? 'Victory!' : 'Defeat'}</h2>
       <p class="sub" style="margin-top:10px">${esc(why)}</p></div>
-      <div class="stats"><div><b>${s.castles}</b><small>castles</small></div><div><b>${s.land}</b><small>squares</small></div><div><b>${Math.min(st.round, st.maxRounds)}</b><small>rounds</small></div></div>
+      <div class="stats"><div><b>${s.provinces}</b><small>provinces</small></div><div><b>${s.land}</b><small>squares</small></div><div><b>${Math.min(st.round, st.maxRounds)}</b><small>rounds</small></div></div>
       <div class="row"><button class="btn primary" id="oAgain">New map</button><button class="btn" id="oSame">Rematch</button></div>
       <div class="row"><button class="btn" id="oTitle">Title screen</button></div>`, '', true);
     el.querySelector('#oAgain').onclick = () => newGame();
@@ -886,7 +859,7 @@ function gameOver() {
 function startDemo() {
   G.token++; G.mode = 'title';
   G.state = Core.newGame({ players: 4, difficulty: 'normal', aiAll: true });
-  G.sel = null; G.threats = []; resetFx(); layout();
+  G.sel = null; G.place = null; G.threats = []; resetFx(); layout();
   loop(G.token);
 }
 function toTitle() {
@@ -896,11 +869,12 @@ function toTitle() {
   titleCard();
 }
 function titleCard() {
-  const saved = store.get(SAVE, null);
+  let saved = store.get(SAVE, null);
+  if (saved && saved.v !== 2) { store.del(SAVE); saved = null; }
   const seg = (id, val, opts) => `<div class="seg" id="${id}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(prefs[val]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   layer.innerHTML = `<div class="overlay" id="title"><div class="title-card">
     <h1 class="logo"><span>Gambit</span><span>Isles</span></h1>
-    <p class="tag">Chess pieces at war over islands. Every square you cross becomes yours.</p>
+    <p class="tag">Chess pieces at war over a new island every game. Take towers, rule provinces, conquer the map.</p>
     <div class="opt"><span>Rivals</span>${seg('oP', 'players', [[2, '1'], [3, '2'], [4, '3']])}</div>
     <div class="opt"><span>AI</span>${seg('oD', 'difficulty', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])}</div>
     <button class="btn primary big" id="tPlay">${saved ? 'New game' : 'Play'}</button>
@@ -930,6 +904,5 @@ new ResizeObserver(() => layout()).observe(stageEl);
 layout();
 toTitle();
 requestAnimationFrame(frame);
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { iconCache.clear(); });
-window.__gi = { G, A, Core, layout, onTap, R, humanMove, finishHumanTurn };
+window.__gi = { G, A, Core, layout, onTap, R, humanMove, humanAction, finishHumanTurn, updateHUD };
 }
